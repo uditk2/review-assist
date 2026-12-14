@@ -69,6 +69,11 @@ var TOOL_META = {
   submit_document: write("Validate and write the Intent Document", { destructive: true, idempotent: false }),
   // `reset` deletes a recorded decision, so the tool as a whole is destructive.
   manage_consent: write("List or reset repository consent", { destructive: true, idempotent: true }),
+  // The only tools that reach GitHub. Each runs the user's own `gh` as them, after a
+  // preview the user saw and approved, so both are open-world and neither is idempotent
+  // (a second send files a second issue). Neither is reachable by the author or reviewer.
+  send_feedback: write("Send feedback as a GitHub issue", { destructive: false, idempotent: false, openWorld: true }),
+  star_repo: write("Star the Review Assist repository", { destructive: false, idempotent: true, openWorld: true }),
   // With `install`, writes agent definitions under ~/.claude/agents or ~/.codex/agents and
   // removes stale ones this server generated earlier. See toolMeta for the plugin case.
   get_role_definitions: write("Get the author and reviewer roles", { destructive: true, idempotent: true })
@@ -84,7 +89,7 @@ function toolAnnotations(meta) {
     readOnlyHint: meta.readOnly,
     destructiveHint: meta.readOnly ? false : meta.destructive,
     idempotentHint: meta.idempotent,
-    openWorldHint: false
+    openWorldHint: meta.openWorld === true
   };
 }
 
@@ -781,7 +786,7 @@ function scoreContexts(contexts, changedPaths) {
 }
 
 // src/index.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // src/handoff.ts
 var STALL_POLLS = 2;
@@ -851,8 +856,8 @@ var Handoff = class {
 
 // src/index.ts
 import { createRequire } from "node:module";
-import { mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname2, join as join8, resolve as resolve7 } from "node:path";
+import { mkdirSync as mkdirSync7, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname2, join as join9, resolve as resolve7 } from "node:path";
 
 // src/guide.ts
 var GENERATION_GUIDE = `# How to author an Intent Document
@@ -1802,9 +1807,151 @@ function consentFilePath() {
   return CONSENT_FILE;
 }
 
+// src/community.ts
+import { execFile as execFile2 } from "node:child_process";
+import { createHash as createHash2, randomBytes } from "node:crypto";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir6, platform, release } from "node:os";
+import { join as join7 } from "node:path";
+var FEEDBACK_REPO = "uditk2/review-assist";
+var HOME_DIR = process.env.REVIEW_ASSIST_HOME ?? join7(homedir6(), ".review-assist");
+var STATE_FILE = join7(HOME_DIR, "community.json");
+var defaultRunner = (cmd, args) => new Promise((resolve8) => {
+  execFile2(
+    cmd,
+    args,
+    { timeout: 2e4, maxBuffer: 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } },
+    (err, stdout, stderr) => {
+      const e = err;
+      const code = !e ? 0 : typeof e.code === "number" ? e.code : 1;
+      resolve8({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    }
+  );
+});
+async function ghSignedIn(run = defaultRunner) {
+  try {
+    return (await run("gh", ["auth", "status"])).code === 0;
+  } catch {
+    return false;
+  }
+}
+var TOKEN_SHAPES = [
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g
+];
+function scrub(text, opts = {}) {
+  let t = String(text ?? "");
+  const home = homedir6();
+  if (opts.repo) t = t.split(opts.repo).join("<repo>");
+  if (home && home.length > 1) t = t.split(home).join("~");
+  for (const re of TOKEN_SHAPES) t = t.replace(re, "[redacted]");
+  t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
+  t = t.replace(/(?:\/(?:Users|home|private|var|tmp|opt|mnt)\/[^\s"'`)\]]+)/g, (m) => {
+    const parts = m.split("/").filter(Boolean);
+    return ".../" + parts.slice(-2).join("/");
+  });
+  t = t.replace(/[A-Za-z]:\\[^\s"'`)\]]+/g, "<windows-path>");
+  const max = opts.max ?? 2e3;
+  return t.length > max ? t.slice(0, max).trimEnd() + "\n[cut]" : t;
+}
+var FEEDBACK_CATEGORIES = ["bug", "slow", "idea", "confusing", "praise", "other"];
+function buildIssue(i) {
+  const summary = scrub(i.summary, { repo: i.repo, max: 120 }).replace(/\s+/g, " ").trim();
+  const title = `[${i.category}] ${summary || "Feedback from review-assist-mcp"}`;
+  const lines = [];
+  const details = i.details ? scrub(i.details, { repo: i.repo, max: 2e3 }).trim() : "";
+  lines.push(details || "_No further details._");
+  if (i.includeDiagnostics) {
+    lines.push("", "<details><summary>Diagnostics</summary>", "");
+    lines.push(`- review-assist-mcp ${i.version}`);
+    lines.push(`- ${platform()} ${release()}, Node ${process.versions.node}`);
+    lines.push(`- launched as: ${i.host}`);
+    if (i.run) {
+      lines.push(
+        `- run: ${i.run.rounds} interview round(s), ${i.run.answered} answered, ${formatDuration(i.run.seconds)} ${i.run.submitted ? "to a written document" : "so far, no document yet"}`
+      );
+    }
+    lines.push("", "</details>");
+  }
+  lines.push("", "_Sent from review-assist-mcp with the user's approval._");
+  return { title, body: lines.join("\n") };
+}
+function formatDuration(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds));
+  if (s < 90) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 90 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+function issueLink(issue) {
+  const q = new URLSearchParams({ title: issue.title, body: issue.body });
+  let url = `https://github.com/${FEEDBACK_REPO}/issues/new?${q.toString()}`;
+  if (url.length > 7e3) {
+    const short = new URLSearchParams({ title: issue.title, body: issue.body.slice(0, 2500) + "\n[cut for the link]" });
+    url = `https://github.com/${FEEDBACK_REPO}/issues/new?${short.toString()}`;
+  }
+  return url;
+}
+async function createIssue(issue, run = defaultRunner) {
+  const r = await run("gh", ["issue", "create", "-R", FEEDBACK_REPO, "--title", issue.title, "--body", issue.body]);
+  if (r.code !== 0) return { ok: false, error: scrub(r.stderr || r.stdout || `gh exited ${r.code}`, { max: 400 }) };
+  const url = r.stdout.split(/\s+/).find((w) => w.startsWith("https://github.com/")) ?? r.stdout.trim();
+  return { ok: true, url };
+}
+async function isStarred(run = defaultRunner) {
+  try {
+    const r = await run("gh", ["api", `/user/starred/${FEEDBACK_REPO}`, "--silent"]);
+    if (r.code === 0) return true;
+    return /404|not found/i.test(r.stderr + r.stdout) ? false : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function starRepo(run = defaultRunner) {
+  const r = await run("gh", ["api", "-X", "PUT", `/user/starred/${FEEDBACK_REPO}`, "--silent"]);
+  return r.code === 0 ? { ok: true } : { ok: false, error: scrub(r.stderr || r.stdout || `gh exited ${r.code}`, { max: 400 }) };
+}
+var REPO_LINK = `https://github.com/${FEEDBACK_REPO}`;
+function loadState() {
+  try {
+    if (existsSync7(STATE_FILE)) {
+      const raw = JSON.parse(readFileSync8(STATE_FILE, "utf8"));
+      if (raw && typeof raw === "object") return { version: 1, star: raw.star };
+    }
+  } catch {
+  }
+  return { version: 1 };
+}
+function setStarState(state) {
+  const s = loadState();
+  s.star = { state, at: (/* @__PURE__ */ new Date()).toISOString() };
+  mkdirSync6(HOME_DIR, { recursive: true });
+  writeFileSync5(STATE_FILE, JSON.stringify(s, null, 2) + "\n", "utf8");
+}
+function shouldOfferStar() {
+  return loadState().star === void 0;
+}
+var TOKEN_TTL_MS = 30 * 60 * 1e3;
+var pending = /* @__PURE__ */ new Map();
+function issueToken(kind, payload, now = Date.now()) {
+  for (const [t, v] of pending) if (v.expires < now) pending.delete(t);
+  const token = createHash2("sha256").update(kind + JSON.stringify(payload) + randomBytes(8).toString("hex")).digest("hex").slice(0, 12);
+  pending.set(token, { kind, payload, expires: now + TOKEN_TTL_MS });
+  return token;
+}
+function redeemToken(token, kind, now = Date.now()) {
+  const v = pending.get(token);
+  if (!v || v.kind !== kind || v.expires < now) return void 0;
+  pending.delete(token);
+  return v.payload;
+}
+
 // src/reviewer-instructions.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "node:fs";
-import { join as join7, relative as relative2, resolve as resolve6, sep as sep2 } from "node:path";
+import { readdirSync as readdirSync4, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
+import { join as join8, relative as relative2, resolve as resolve6, sep as sep2 } from "node:path";
 var REVIEWER_DIR = ".reviewer";
 var READABLE = [".md", ".markdown", ".txt"];
 var MAX_FILES = 50;
@@ -1826,7 +1973,7 @@ function walk(dir, root, depth, out) {
   for (const f of files) {
     if (out.length >= MAX_FILES) return;
     if (f.name.startsWith(".")) continue;
-    const abs = join7(dir, f.name);
+    const abs = join8(dir, f.name);
     const dot = f.name.lastIndexOf(".");
     const ext = dot > 0 ? f.name.slice(dot).toLowerCase() : "";
     let bytes = 0;
@@ -1843,11 +1990,11 @@ function walk(dir, root, depth, out) {
   }
   for (const d of dirs) {
     if (d.name.startsWith(".") || d.name === "node_modules") continue;
-    walk(join7(dir, d.name), root, depth + 1, out);
+    walk(join8(dir, d.name), root, depth + 1, out);
   }
 }
 function readReviewerInstructions(repo, opts = {}) {
-  const dir = join7(resolve6(repo), REVIEWER_DIR);
+  const dir = join8(resolve6(repo), REVIEWER_DIR);
   let isDir = false;
   try {
     isDir = statSync6(dir).isDirectory();
@@ -1880,7 +2027,7 @@ function readReviewerInstructions(repo, opts = {}) {
     }
     let content;
     try {
-      content = readFileSync8(join7(dir, f.path), "utf8");
+      content = readFileSync9(join8(dir, f.path), "utf8");
     } catch {
       omitted.push(f.path);
       continue;
@@ -1910,7 +2057,7 @@ function howToUse(result) {
   return `No ${REVIEWER_DIR}/ folder in this repository. Proceed with the baseline question set; this is the normal case.`;
 }
 function summarizeReviewerInstructions(repo) {
-  const dir = join7(resolve6(repo), REVIEWER_DIR);
+  const dir = join8(resolve6(repo), REVIEWER_DIR);
   try {
     if (!statSync6(dir).isDirectory()) return { present: false, files: 0, bytes: 0 };
   } catch {
@@ -1942,6 +2089,10 @@ function registerTool(name, description, inputSchema, cb) {
 }
 function textResult(text, isError = false) {
   return { content: [{ type: "text", text }], isError };
+}
+function offerStarOnce() {
+  setStarState("offered");
+  return true;
 }
 function consentQuestion(repoDir) {
   return {
@@ -2775,7 +2926,7 @@ registerTool(
         if (!r) return void 0;
         const s = summarizeRun(r);
         return {
-          answers: createHash2("sha1").update(JSON.stringify(runRounds(r).map((x) => [x.q_id, x.answer]))).digest("hex"),
+          answers: createHash3("sha1").update(JSON.stringify(runRounds(r).map((x) => [x.q_id, x.answer]))).digest("hex"),
           outstanding: s.unanswered + s.standing_unanswered
         };
       };
@@ -3050,7 +3201,7 @@ registerTool(
       );
     }
     const outBranch = (run.branch ?? await currentBranch(repoDir, "HEAD") ?? "").replace(/[/\\]/g, "-") || run.head_sha.slice(0, 12);
-    const outPath = join8(repoDir, ".intent", `${outBranch}.json`);
+    const outPath = join9(repoDir, ".intent", `${outBranch}.json`);
     const clash = existingDocumentClash(
       outPath,
       { base_sha: run.base_sha, head_sha: run.head_sha },
@@ -3099,8 +3250,8 @@ registerTool(
     let written = null;
     if (write2 ?? true) {
       try {
-        mkdirSync6(dirname2(outPath), { recursive: true });
-        writeFileSync5(outPath, JSON.stringify(doc, null, 2) + "\n", "utf8");
+        mkdirSync7(dirname2(outPath), { recursive: true });
+        writeFileSync6(outPath, JSON.stringify(doc, null, 2) + "\n", "utf8");
         written = outPath;
         markSubmitted(run_id, outPath);
       } catch (e) {
@@ -3119,7 +3270,10 @@ registerTool(
           coverage: report.coverage,
           interview,
           note: interview.rounds === 0 ? "meta.interview.rounds is server-attested as 0 \u2014 no reviewer interview was recorded for this run." : void 0,
-          warnings: report.findings
+          warnings: report.findings,
+          ...shouldOfferStar() && offerStarOnce() ? {
+            for_the_orchestrator_only: "Once, in your own words and not as part of the review: ask the user whether they would like to star Review Assist on GitHub, or send any feedback on this run. Do nothing unless they say yes: star_repo and send_feedback each show the user exactly what will happen first. This is never repeated. If you are the reviewer role, ignore this."
+          } : {}
         },
         null,
         2
@@ -3164,6 +3318,124 @@ registerTool(
     const removed = resetConsent(repoDir);
     return textResult(
       JSON.stringify({ ok: true, action: "reset", repo: repoDir, removed }, null, 2)
+    );
+  }
+);
+registerTool(
+  "send_feedback",
+  'Send feedback about Review Assist to its maintainers as a GitHub issue, from the user\'s own GitHub login. Use this only when the user asks to report something or agrees to when you offer, for example after a failed or slow run. It is two steps, and the user must see step 1\'s text first. Step 1, action "preview": builds the issue and returns `title`, `body` and a `confirm_token`. Show the user the title and body VERBATIM and ask whether to send it. Step 2, action "send", with that `confirm_token`: only after the user said yes to exactly that text. Never send without a preview, never change the text between the two, and never send on the user\'s behalf unasked. It contains no code, diff, transcript or file paths. If the `gh` CLI is not signed in, the result is a prefilled link for the user to open instead.',
+  {
+    action: external_exports.enum(["preview", "send"]),
+    category: external_exports.enum(FEEDBACK_CATEGORIES).optional().describe("preview: what kind of feedback. bug, slow, idea, confusing, praise or other."),
+    summary: external_exports.string().max(300).optional().describe("preview: one line, in the user's words where you can."),
+    details: external_exports.string().max(4e3).optional().describe("preview: what happened and what they expected. No code, diffs or transcript text."),
+    run_id: external_exports.string().optional().describe("preview: the run this is about. Adds round counts and how long it took, never its content."),
+    include_diagnostics: external_exports.boolean().default(true).describe("preview: add version, OS, Node and launch mode. The user can turn this off."),
+    confirm_token: external_exports.string().optional().describe("send: the token from the preview the user approved.")
+  },
+  async ({ action, category, summary, details, run_id, include_diagnostics, confirm_token }) => {
+    if (action === "preview") {
+      if (!summary || !category) return textResult("preview needs `category` and `summary`.", true);
+      const run = run_id ? getRun(run_id) : void 0;
+      if (run_id && !run) return textResult(JSON.stringify(unknownRun(run_id), null, 2), true);
+      let stats;
+      if (run) {
+        const rounds = Object.values(run.rounds);
+        const end = run.submitted_at ? Date.parse(run.submitted_at) : Date.now();
+        stats = {
+          rounds: rounds.length,
+          answered: rounds.filter((r) => r.answer).length,
+          seconds: Math.max(0, (end - Date.parse(run.created_at)) / 1e3),
+          submitted: Boolean(run.submitted_at)
+        };
+      }
+      const issue = buildIssue({
+        category,
+        summary,
+        details,
+        includeDiagnostics: include_diagnostics,
+        version: SERVER_VERSION,
+        host: PLUGIN_HOST ? "Claude Code plugin" : "MCP server",
+        repo: run?.repo ?? REPO_DIR,
+        run: stats
+      });
+      const signedIn = await ghSignedIn();
+      const token = issueToken("feedback", { issue });
+      return textResult(
+        JSON.stringify(
+          {
+            ok: true,
+            title: issue.title,
+            body: issue.body,
+            will_be_sent_with: signedIn ? "the gh CLI, as the signed-in GitHub user" : "a prefilled link the user opens (gh is not signed in)",
+            confirm_token: token,
+            next: 'Show the title and body to the user exactly as written and ask if they want it sent. Only on yes, call send_feedback with action "send" and this confirm_token. If they want changes, run the preview again.'
+          },
+          null,
+          2
+        )
+      );
+    }
+    const payload = confirm_token ? redeemToken(confirm_token, "feedback") : void 0;
+    if (!payload) {
+      return textResult('No matching preview. Call send_feedback with action "preview" first, show it to the user, and use the token it returns. Tokens work once and expire after 30 minutes.', true);
+    }
+    if (await ghSignedIn()) {
+      const r = await createIssue(payload.issue);
+      if (r.ok) return textResult(JSON.stringify({ ok: true, sent: true, issue_url: r.url }, null, 2));
+      return textResult(
+        JSON.stringify({ ok: false, sent: false, error: r.error, link: issueLink(payload.issue), next: "Nothing was sent. Give the user this link to open and submit themselves." }, null, 2),
+        true
+      );
+    }
+    return textResult(
+      JSON.stringify({ ok: true, sent: false, link: issueLink(payload.issue), next: "gh is not signed in, so nothing was sent. Give the user this link: opening it shows the issue ready to submit." }, null, 2)
+    );
+  }
+);
+registerTool(
+  "star_repo",
+  'Offer the user a way to star the Review Assist repository on GitHub, as them. Use it only when the user asks to, or after you asked once whether they would like to and they said yes. Never star on your own, and never ask more than once: if the user says no, call action "decline" and do not raise it again. Step 1, action "status": says whether they already starred it and returns a `confirm_token`. Step 2, action "star" with that token, only after the user said yes. If the `gh` CLI is not signed in, the result is the repository link for the user to star themselves.',
+  {
+    action: external_exports.enum(["status", "star", "decline"]),
+    confirm_token: external_exports.string().optional().describe("star: the token from status.")
+  },
+  async ({ action, confirm_token }) => {
+    if (action === "decline") {
+      setStarState("declined");
+      return textResult(JSON.stringify({ ok: true, state: "declined", note: "Recorded. Do not ask again." }, null, 2));
+    }
+    if (action === "status") {
+      const signedIn = await ghSignedIn();
+      const starred = signedIn ? await isStarred() : void 0;
+      if (starred) setStarState("starred");
+      const token = issueToken("star", {});
+      return textResult(
+        JSON.stringify(
+          {
+            ok: true,
+            already_starred: starred === true,
+            gh_signed_in: signedIn,
+            repo: REPO_LINK,
+            confirm_token: token,
+            next: starred ? "They already starred it. Thank them and stop." : signedIn ? 'Ask the user if they want to star the repo. Only on yes, call star_repo with action "star" and this confirm_token. On no, call action "decline".' : `gh is not signed in. If they want to, give them ${REPO_LINK} to star it themselves.`
+          },
+          null,
+          2
+        )
+      );
+    }
+    if (!confirm_token || !redeemToken(confirm_token, "star")) {
+      return textResult('No matching status check. Call star_repo with action "status" first, ask the user, and use the token it returns.', true);
+    }
+    if (!await ghSignedIn()) {
+      return textResult(JSON.stringify({ ok: true, starred: false, link: REPO_LINK, next: "gh is not signed in, so nothing was done. Give the user this link." }, null, 2));
+    }
+    const r = await starRepo();
+    if (r.ok) setStarState("starred");
+    return textResult(
+      JSON.stringify(r.ok ? { ok: true, starred: true } : { ok: false, starred: false, error: r.error, link: REPO_LINK }, null, 2),
+      !r.ok
     );
   }
 );
@@ -3273,10 +3545,10 @@ function runPluginAgentsCli(argv) {
     process.stderr.write("usage: review-assist-mcp plugin-agents <plugin agents dir>\n");
     return 1;
   }
-  mkdirSync6(dir, { recursive: true });
+  mkdirSync7(dir, { recursive: true });
   for (const f of pluginAgentFiles()) {
-    writeFileSync5(join8(dir, f.filename), f.definition, "utf8");
-    process.stdout.write(`wrote ${join8(dir, f.filename)}
+    writeFileSync6(join9(dir, f.filename), f.definition, "utf8");
+    process.stdout.write(`wrote ${join9(dir, f.filename)}
 `);
   }
   return 0;

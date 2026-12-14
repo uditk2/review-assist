@@ -1,5 +1,26 @@
 [
   {
+    "v": "1.1.2",
+    "date": "14 Dec 2026",
+    "title": "Add send_feedback and star_repo tools, each behind a preview the user approves",
+    "summary": "Both run the user's own gh as them, after the agent shows the exact issue text or star action and the user says yes. A one-time confirm token ties the send to the preview. Without a signed-in gh, feedback falls back to a prefilled issue link and starring to the repository link.",
+    "body": [
+      "The issue holds the user's words plus version, OS, Node and, for a run, round counts and duration; paths, emails and token-shaped strings are scrubbed and no code, diff or transcript text is included.",
+      "submit_document asks the orchestrator to offer the star once, then records it so it is never repeated. The two tools are marked open-world, a test pins that to exactly these two, and the plugin README and PRIVACY.md now say what is sent and when.",
+      {
+        "h": "Also"
+      },
+      {
+        "ul": [
+          "**Show the GitHub star count and the npm release and install counts on the site.** The header's GitHub link becomes a Star badge with the repository's star count. The footer gets the same badge and an npm badge with the release count and last month's installs. Numbers are read in the visitor's browser from the GitHub and npm public APIs and cached for an hour; a failed call leaves its number out.",
+          "**Add stars, npm downloads, release and license badges to the README.**",
+          "**Show the star, release and install badges in the landing page hero.**",
+          "**Label the npm number as downloads, which is what npm counts.**"
+        ]
+      }
+    ]
+  },
+  {
     "v": "1.1.1",
     "date": "9 Nov 2026",
     "title": "Package Review Assist as a Claude Code plugin",
