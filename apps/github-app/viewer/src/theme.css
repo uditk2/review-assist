@@ -66,6 +66,9 @@
   .stat-badge-l { @apply bg-ink-50 text-ink-600; }
   .stat-badge-v { @apply border-l border-ink-200 bg-surface text-ink-900; }
   .stat-badge-v[hidden] { display: none; }
+  /* In the header the count is the point of the badge, so it takes the one accent (a link
+     target, like the rest of the badge) on its tint, in semibold. */
+  .site-header .stat-badge-v { @apply bg-accent-50 font-semibold text-accent-700; }
   @media (max-width: 44rem) {
     .site-brand-name { display: none; }
     .site-header { gap: .25rem; }
@@ -74,6 +77,21 @@
   @media (max-width: 30rem) {
     .site-nav-home { display: none; }
     .site-header .stat-badge-word { display: none; }
+    /* Phone width: the badges keep their size (the header would otherwise squeeze them
+       until they clip), and the compact npm badge drops its "npm" label for the bare
+       "535/mo", which the aria-label still names. */
+    .site-header .stat-badge { flex: none; }
+    .site-header .stat-badge > span { padding-left: .375rem; padding-right: .375rem; }
+    .site-header .stat-badge-compact .stat-badge-l { display: none; }
+    .site-header .stat-badge-compact .stat-badge-v { border-left: 0; }
+    .site-header { padding-left: .75rem !important; padding-right: .75rem !important; }
+    .site-header .site-nav { padding-left: .3rem; padding-right: .3rem; }
+    .site-header .btn-ghost { padding-left: .5rem !important; padding-right: .5rem !important; }
+  }
+  /* The narrowest phones: the Blog link goes (the landing page links to it) so the two
+     counts and the theme toggle stay on screen. */
+  @media (max-width: 22.5rem) {
+    .site-header .site-nav[href*="blog"] { display: none; }
   }
 
 .blog-main { width: 100%; max-width: 68rem; }

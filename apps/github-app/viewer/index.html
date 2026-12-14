@@ -635,9 +635,9 @@ const compactCount = n => n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? 
 
 /** A two-part badge, a label and a value, that links out. `fill` gets the value's element and
  *  the stats, once they arrive, and writes into it; until then the value is simply absent. */
-function statBadge(href, aria, labelNodes, fill){
+function statBadge(href, aria, labelNodes, fill, extraClass = ""){
   const value = el("span", { class: "stat-badge-v", hidden: "" });
-  const a = el("a", { class: "stat-badge", href, "aria-label": aria }, el("span", { class: "stat-badge-l" }, ...labelNodes), value);
+  const a = el("a", { class: "stat-badge" + extraClass, href, "aria-label": aria }, el("span", { class: "stat-badge-l" }, ...labelNodes), value);
   repoStats().then(stats => {
     const text = fill(stats);
     if (text) { value.textContent = text; value.removeAttribute("hidden"); }
@@ -652,11 +652,16 @@ function repoBadge(){
     s => s.stars != null ? compactCount(s.stars) : "");
 }
 
-/** npm's badge: how many releases are published and how many downloads it had last month. */
-function npmBadge(){
+/** npm's badge: how many releases are published and how many downloads it had last month.
+ *  The navbar asks for the compact form, just the monthly downloads ("535/mo"), so it sits
+ *  beside the star badge without crowding the links. */
+function npmBadge(compact = false){
   return statBadge(NPM_URL, "review-assist-mcp on npm: releases and downloads in the last month",
     [el("span", {}, "npm")],
-    s => [s.releases != null ? s.releases + " releases" : "", s.downloads != null ? compactCount(s.downloads) + " downloads/mo" : ""].filter(Boolean).join(" · "));
+    compact
+      ? s => s.downloads != null ? compactCount(s.downloads) + "/mo" : ""
+      : s => [s.releases != null ? s.releases + " releases" : "", s.downloads != null ? compactCount(s.downloads) + " downloads/mo" : ""].filter(Boolean).join(" · "),
+    compact ? " stat-badge-compact" : "");
 }
 
 /** The real logo, supplied as two designed SVGs (light and dark). Both are inlined and
@@ -1441,6 +1446,7 @@ function siteHeader(active){
       navLink(blogHref(),"Blog","blog"),
       navLink(releaseHref(),"Releases","releases"),
       repoBadge(),
+      npmBadge(true),
       themeToggle()));
 }
 function siteFooter(){
