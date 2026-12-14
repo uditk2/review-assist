@@ -597,6 +597,68 @@ function githubMark(size = 20){
   return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>`;
 }
 
+/** The numbers on the two badges: the repository's stars, and npm's release count and
+ *  installs in the last month. Read from GitHub's and npm's public APIs in the visitor's own
+ *  browser, with no account and no cookie, and kept for an hour in sessionStorage so a visit
+ *  that opens several pages asks once (GitHub allows an address 60 anonymous calls an hour).
+ *  Any call that fails leaves its number out and the badge still works as a link. The
+ *  prerender build has no network and no fetch, so it renders the badges without numbers. */
+const NPM_PACKAGE = "review-assist-mcp";
+const NPM_URL = "https://www.npmjs.com/package/" + NPM_PACKAGE;
+let repoStatsPromise;
+function repoStats(){
+  if (repoStatsPromise) return repoStatsPromise;
+  repoStatsPromise = (async () => {
+    if (typeof fetch !== "function" || location.hostname === "prerender.invalid") return {};
+    try {
+      const c = JSON.parse(sessionStorage.getItem("repoStats") || "null");
+      if (c && Date.now() - c.at < 3600000) return c.v;
+    } catch {}
+    const get = (url, accept = "application/json") =>
+      fetch(url, { headers: { Accept: accept } }).then(r => r.ok ? r.json() : null).catch(() => null);
+    const [repo, month, pkg] = await Promise.all([
+      get("https://api.github.com/repos/uditk2/review-assist"),
+      get("https://api.npmjs.org/downloads/point/last-month/" + NPM_PACKAGE),
+      // The abbreviated packument: every version's name, about 26 KB instead of the full record.
+      get("https://registry.npmjs.org/" + NPM_PACKAGE, "application/vnd.npm.install-v1+json"),
+    ]);
+    const v = {};
+    if (repo && Number.isInteger(repo.stargazers_count)) v.stars = repo.stargazers_count;
+    if (month && Number.isInteger(month.downloads)) v.installs = month.downloads;
+    if (pkg && pkg.versions) v.releases = Object.keys(pkg.versions).length;
+    if (Object.keys(v).length) { try { sessionStorage.setItem("repoStats", JSON.stringify({ at: Date.now(), v })); } catch {} }
+    return v;
+  })();
+  return repoStatsPromise;
+}
+const compactCount = n => n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+
+/** A two-part badge, a label and a value, that links out. `fill` gets the value's element and
+ *  the stats, once they arrive, and writes into it; until then the value is simply absent. */
+function statBadge(href, aria, labelNodes, fill){
+  const value = el("span", { class: "stat-badge-v", hidden: "" });
+  const a = el("a", { class: "stat-badge", href, "aria-label": aria }, el("span", { class: "stat-badge-l" }, ...labelNodes), value);
+  repoStats().then(stats => {
+    const text = fill(stats);
+    if (text) { value.textContent = text; value.removeAttribute("hidden"); }
+  });
+  return a;
+}
+
+/** GitHub's familiar star badge: the mark, "Star", and the repository's star count. */
+function repoBadge(){
+  return statBadge(REPO_URL, "Review Assist on GitHub: star the repository",
+    [el("span", { class: "inline-flex", html: githubMark(14) }), el("span", { class: "stat-badge-word" }, "Star")],
+    s => s.stars != null ? compactCount(s.stars) : "");
+}
+
+/** npm's badge: how many releases are published and how many installs it had last month. */
+function npmBadge(){
+  return statBadge(NPM_URL, "review-assist-mcp on npm: releases and installs in the last month",
+    [el("span", {}, "npm")],
+    s => [s.releases != null ? s.releases + " releases" : "", s.installs != null ? compactCount(s.installs) + " installs/mo" : ""].filter(Boolean).join(" · "));
+}
+
 /** The real logo, supplied as two designed SVGs (light and dark). Both are inlined and
  *  CSS toggles which one is visible (see .logo-light/.logo-dark in theme.css) — an <img>
  *  can't repaint a gradient-filled asset per theme, and these two use different gradient
@@ -1017,8 +1079,9 @@ function renderPermissions(){
         para("Sign in with GitHub gives the viewer a token that acts as you, limited to the permissions above and to repositories where the App is installed and you have access. Comments and your review verdict post under your name."),
         para("The token is kept in an encrypted, HttpOnly cookie in your browser for up to 8 hours. There is no server-side session.")),
       sub("What is kept",
-        para("**Session transcript:** read on your machine by the MCP server, which makes no network calls of its own. What leaves is the Intent Document you commit, which is checked for common secret patterns (keys, tokens, private keys, credentialed URLs) before it is written."),
+        para("**Session transcript:** read on your machine by the MCP server, which makes no network calls of its own. Two optional tools, one that files a GitHub issue and one that stars the repository, run your own `gh` as you, and only after your agent has shown you exactly what they will send and you have said yes; an issue holds your words, the version, your OS and Node version, and for a run its counts and durations, never code, diffs, transcript text or file paths. What leaves is the Intent Document you commit, which is checked for common secret patterns (keys, tokens, private keys, credentialed URLs) before it is written."),
         para("**Repository content:** the App has no database. It reads the document and diff from GitHub per request, holds them in memory for that request, and sends them to your browser marked `private, no-store`. Your code does pass through the hosted service in transit; self-host the App if that matters."),
+        para("**The badges:** the star count, release count and monthly installs on this site are read by your browser from GitHub’s and npm’s public APIs, with no account and no cookie, and kept for an hour in your browser’s session storage. Those two services see your address, as they would for any page that calls them."),
         para("**Usage counts:** the App reports these events to Google Analytics: installed, removed, repositories added or removed, a review posted, a pull request with no document or one that would not parse. Each carries counts and GitHub’s own settings (all or selected repositories, the pull request action), never a repository, account or file name, and no content. An installation appears under a keyed hash, not its id.")),
       sub("How to remove it",
         para("**The App:** on GitHub, [Installed GitHub Apps](https://github.com/settings/installations), then Configure. Change which repositories it can see, or uninstall it. For an organization, the same page is under the organization’s settings. Comments and checks it already posted stay on the pull requests."),
@@ -1374,7 +1437,7 @@ function siteHeader(active){
       navLink("/","Overview","home"," site-nav-home"),
       navLink(blogHref(),"Blog","blog"),
       navLink(releaseHref(),"Releases","releases"),
-      el("a",{class:"site-nav", href:REPO_URL}, "GitHub"),
+      repoBadge(),
       themeToggle()));
 }
 function siteFooter(){
@@ -1382,7 +1445,8 @@ function siteFooter(){
     // "Read live from GitHub in your browser" was the old wording, and it is not what happens:
     // the Worker fetches them with the reviewer's token and passes them through.
     el("p",{class:"mb-1"}, "Sign in with GitHub to review. Nothing is stored: documents and diffs are fetched from GitHub per request and passed straight to your browser."),
-    el("p",{}, "Open source, Apache-2.0 · ", el("a",{href:REPO_URL}, "github.com/uditk2/review-assist")));
+    el("p",{class:"mb-3"}, "Open source, Apache-2.0 · ", el("a",{href:REPO_URL}, "github.com/uditk2/review-assist")),
+    el("div",{class:"flex flex-wrap items-center gap-2"}, repoBadge(), npmBadge()));
 }
 
 /** Minimal inline markup for authored prose: `code`, **bold**, and [text](href). */

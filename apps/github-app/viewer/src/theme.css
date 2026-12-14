@@ -59,6 +59,13 @@
   /* Site chrome: the landing page and the release notes share one header. */
   .site-nav { @apply rounded-md px-2.5 py-2 font-mono text-sm tracking-[0.01em] text-ink-600 hover:bg-ink-100 hover:text-ink-900 hover:no-underline; }
   .site-nav.is-active { @apply font-medium text-ink-900; }
+  /* A label and a value, linked: the star count in the header and the npm numbers in the
+     footer. One hairline border and a surface shift, no shadow or colour (see DESIGN.md). */
+  .stat-badge { @apply inline-flex items-stretch overflow-hidden rounded-md border border-ink-200 font-mono text-micro text-ink-700 hover:border-ink-300 hover:no-underline; }
+  .stat-badge > span { @apply inline-flex items-center gap-1.5 px-2 py-1; }
+  .stat-badge-l { @apply bg-ink-50 text-ink-600; }
+  .stat-badge-v { @apply border-l border-ink-200 bg-surface text-ink-900; }
+  .stat-badge-v[hidden] { display: none; }
   @media (max-width: 44rem) {
     .site-brand-name { display: none; }
     .site-header { gap: .25rem; }
@@ -66,6 +73,7 @@
   }
   @media (max-width: 30rem) {
     .site-nav-home { display: none; }
+    .site-header .stat-badge-word { display: none; }
   }
 
 .blog-main { width: 100%; max-width: 68rem; }
