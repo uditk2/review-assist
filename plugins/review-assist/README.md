@@ -55,7 +55,9 @@ time, or never. Until you answer, no session is read and nothing is written.
 | Reads | The repository's `.reviewer/` folder of review rules, if it has one | During a run |
 | Writes | `.intent/<branch>.json` in the repository | When the document passes validation, after you consent |
 | Writes | Its working state under `~/.review-assist/`: your consent decisions, each run's questions and answers, an index of what each session was about and which files it touched, and any session you import | During a run |
-| Sends | Nothing. The server makes no network calls; its only subprocess is `git`. | Never |
+| Sends | Nothing, by default. The server makes no network calls of its own; its subprocesses are `git` and, only for the two tools below, your own `gh`. | Never on its own |
+| Sends | A GitHub issue you asked for, filed with `gh` as you, after the agent has shown you its exact title and body (`send_feedback`). It holds your words, the version, your OS and Node version, and for a run the counts and duration. Never code, diffs, transcript text or file paths. Without `gh` signed in, you get a link to open instead. | Only after you approve that text |
+| Sends | A star on the Review Assist repository, with `gh` as you (`star_repo`). You are asked once, after your first written document; say no and it is never raised again. | Only after you say yes |
 
 What the tools return becomes part of your Claude Code conversation, like any file Claude
 Code reads. The plugin does not write to `~/.claude/agents`: its two agents ship inside it.

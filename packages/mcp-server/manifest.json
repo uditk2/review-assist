@@ -123,6 +123,14 @@
     {
       "name": "manage_consent",
       "description": "List or reset per-repository consent decisions."
+    },
+    {
+      "name": "send_feedback",
+      "description": "With your approval of the exact text, file feedback as a GitHub issue from your own login."
+    },
+    {
+      "name": "star_repo",
+      "description": "With your approval, star the Review Assist repository from your own GitHub login."
     }
   ],
   "compatibility": {

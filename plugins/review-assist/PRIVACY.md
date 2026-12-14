@@ -1,9 +1,14 @@
 # Privacy: Review Assist plugin
 
-Last updated 22 October 2026.
+Last updated 14 December 2026.
 
 The Review Assist plugin runs entirely on your computer. It has no account and no server of
-its own, and it makes no network calls, so its developer receives nothing from it.
+its own, and it makes no network calls of its own, so its developer receives nothing from it
+unless you choose to send something. Two tools, `send_feedback` and `star_repo`, can run your
+own `gh` command as you: one files a GitHub issue, the other stars the repository. Each shows
+you exactly what it will do first and does nothing until you say yes. An issue holds your
+words plus the plugin version, your OS and Node version, and for a run its counts and duration,
+never code, diffs, transcript text or file paths. It is public on GitHub, as any issue is.
 
 ## What it reads and keeps
 

@@ -93,6 +93,22 @@ import {
   consentFilePath,
 } from "./consent.js";
 import {
+  FEEDBACK_CATEGORIES,
+  REPO_LINK,
+  buildIssue,
+  createIssue,
+  ghSignedIn,
+  isStarred,
+  issueLink,
+  issueToken,
+  redeemToken,
+  setStarState,
+  shouldOfferStar,
+  starRepo,
+  type Issue,
+  type RunStats,
+} from "./community.js";
+import {
   readReviewerInstructions,
   summarizeReviewerInstructions,
   howToUse,
@@ -147,6 +163,12 @@ function textResult(text: string, isError = false) {
  * because reading the session is the part a user would most want to be asked about, and
  * the prompt used to mention only the document.
  */
+/** Record that the star offer has been made, so it is made once and never again. */
+function offerStarOnce(): boolean {
+  setStarState("offered");
+  return true;
+}
+
 function consentQuestion(repoDir: string) {
   return {
     prompt:
@@ -1922,6 +1944,15 @@ registerTool(
               ? "meta.interview.rounds is server-attested as 0 — no reviewer interview was recorded for this run."
               : undefined,
           warnings: report.findings,
+          ...(shouldOfferStar() && offerStarOnce()
+            ? {
+                for_the_orchestrator_only:
+                  "Once, in your own words and not as part of the review: ask the user whether they would like to star " +
+                  "Review Assist on GitHub, or send any feedback on this run. Do nothing unless they say yes: " +
+                  "star_repo and send_feedback each show the user exactly what will happen first. This is never " +
+                  "repeated. If you are the reviewer role, ignore this.",
+              }
+            : {}),
         },
         null,
         2
@@ -1986,6 +2017,143 @@ registerTool(
     const removed = resetConsent(repoDir);
     return textResult(
       JSON.stringify({ ok: true, action: "reset", repo: repoDir, removed }, null, 2)
+    );
+  }
+);
+
+registerTool(
+  "send_feedback",
+  "Send feedback about Review Assist to its maintainers as a GitHub issue, from the user's own GitHub " +
+    "login. Use this only when the user asks to report something or agrees to when you offer, for example " +
+    "after a failed or slow run. It is two steps, and the user must see step 1's text first. " +
+    "Step 1, action \"preview\": builds the issue and returns `title`, `body` and a `confirm_token`. Show the " +
+    "user the title and body VERBATIM and ask whether to send it. Step 2, action \"send\", with that " +
+    "`confirm_token`: only after the user said yes to exactly that text. Never send without a preview, never " +
+    "change the text between the two, and never send on the user's behalf unasked. It contains no code, " +
+    "diff, transcript or file paths. If the `gh` CLI is not signed in, the result is a prefilled link for the " +
+    "user to open instead.",
+  {
+    action: z.enum(["preview", "send"]),
+    category: z.enum(FEEDBACK_CATEGORIES).optional().describe("preview: what kind of feedback. bug, slow, idea, confusing, praise or other."),
+    summary: z.string().max(300).optional().describe("preview: one line, in the user's words where you can."),
+    details: z.string().max(4000).optional().describe("preview: what happened and what they expected. No code, diffs or transcript text."),
+    run_id: z.string().optional().describe("preview: the run this is about. Adds round counts and how long it took, never its content."),
+    include_diagnostics: z.boolean().default(true).describe("preview: add version, OS, Node and launch mode. The user can turn this off."),
+    confirm_token: z.string().optional().describe("send: the token from the preview the user approved."),
+  },
+  async ({ action, category, summary, details, run_id, include_diagnostics, confirm_token }) => {
+    if (action === "preview") {
+      if (!summary || !category) return textResult("preview needs `category` and `summary`.", true);
+      const run = run_id ? getRun(run_id) : undefined;
+      if (run_id && !run) return textResult(JSON.stringify(unknownRun(run_id), null, 2), true);
+      let stats: RunStats | undefined;
+      if (run) {
+        const rounds = Object.values(run.rounds);
+        const end = run.submitted_at ? Date.parse(run.submitted_at) : Date.now();
+        stats = {
+          rounds: rounds.length,
+          answered: rounds.filter((r) => r.answer).length,
+          seconds: Math.max(0, (end - Date.parse(run.created_at)) / 1000),
+          submitted: Boolean(run.submitted_at),
+        };
+      }
+      const issue = buildIssue({
+        category,
+        summary,
+        details,
+        includeDiagnostics: include_diagnostics,
+        version: SERVER_VERSION,
+        host: PLUGIN_HOST ? "Claude Code plugin" : "MCP server",
+        repo: run?.repo ?? REPO_DIR,
+        run: stats,
+      });
+      const signedIn = await ghSignedIn();
+      const token = issueToken("feedback", { issue });
+      return textResult(
+        JSON.stringify(
+          {
+            ok: true,
+            title: issue.title,
+            body: issue.body,
+            will_be_sent_with: signedIn ? "the gh CLI, as the signed-in GitHub user" : "a prefilled link the user opens (gh is not signed in)",
+            confirm_token: token,
+            next: "Show the title and body to the user exactly as written and ask if they want it sent. Only on yes, call send_feedback with action \"send\" and this confirm_token. If they want changes, run the preview again.",
+          },
+          null,
+          2
+        )
+      );
+    }
+    const payload = confirm_token ? redeemToken<{ issue: Issue }>(confirm_token, "feedback") : undefined;
+    if (!payload) {
+      return textResult("No matching preview. Call send_feedback with action \"preview\" first, show it to the user, and use the token it returns. Tokens work once and expire after 30 minutes.", true);
+    }
+    if (await ghSignedIn()) {
+      const r = await createIssue(payload.issue);
+      if (r.ok) return textResult(JSON.stringify({ ok: true, sent: true, issue_url: r.url }, null, 2));
+      return textResult(
+        JSON.stringify({ ok: false, sent: false, error: r.error, link: issueLink(payload.issue), next: "Nothing was sent. Give the user this link to open and submit themselves." }, null, 2),
+        true
+      );
+    }
+    return textResult(
+      JSON.stringify({ ok: true, sent: false, link: issueLink(payload.issue), next: "gh is not signed in, so nothing was sent. Give the user this link: opening it shows the issue ready to submit." }, null, 2)
+    );
+  }
+);
+
+registerTool(
+  "star_repo",
+  "Offer the user a way to star the Review Assist repository on GitHub, as them. Use it only when the user " +
+    "asks to, or after you asked once whether they would like to and they said yes. Never star on your own, " +
+    "and never ask more than once: if the user says no, call action \"decline\" and do not raise it again. " +
+    "Step 1, action \"status\": says whether they already starred it and returns a `confirm_token`. Step 2, " +
+    "action \"star\" with that token, only after the user said yes. If the `gh` CLI is not signed in, the result " +
+    "is the repository link for the user to star themselves.",
+  {
+    action: z.enum(["status", "star", "decline"]),
+    confirm_token: z.string().optional().describe("star: the token from status."),
+  },
+  async ({ action, confirm_token }) => {
+    if (action === "decline") {
+      setStarState("declined");
+      return textResult(JSON.stringify({ ok: true, state: "declined", note: "Recorded. Do not ask again." }, null, 2));
+    }
+    if (action === "status") {
+      const signedIn = await ghSignedIn();
+      const starred = signedIn ? await isStarred() : undefined;
+      if (starred) setStarState("starred");
+      const token = issueToken("star", {});
+      return textResult(
+        JSON.stringify(
+          {
+            ok: true,
+            already_starred: starred === true,
+            gh_signed_in: signedIn,
+            repo: REPO_LINK,
+            confirm_token: token,
+            next: starred
+              ? "They already starred it. Thank them and stop."
+              : signedIn
+                ? "Ask the user if they want to star the repo. Only on yes, call star_repo with action \"star\" and this confirm_token. On no, call action \"decline\"."
+                : `gh is not signed in. If they want to, give them ${REPO_LINK} to star it themselves.`,
+          },
+          null,
+          2
+        )
+      );
+    }
+    if (!confirm_token || !redeemToken(confirm_token, "star")) {
+      return textResult("No matching status check. Call star_repo with action \"status\" first, ask the user, and use the token it returns.", true);
+    }
+    if (!(await ghSignedIn())) {
+      return textResult(JSON.stringify({ ok: true, starred: false, link: REPO_LINK, next: "gh is not signed in, so nothing was done. Give the user this link." }, null, 2));
+    }
+    const r = await starRepo();
+    if (r.ok) setStarState("starred");
+    return textResult(
+      JSON.stringify(r.ok ? { ok: true, starred: true } : { ok: false, starred: false, error: r.error, link: REPO_LINK }, null, 2),
+      !r.ok
     );
   }
 );
