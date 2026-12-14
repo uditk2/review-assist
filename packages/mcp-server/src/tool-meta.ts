@@ -10,9 +10,9 @@
  * Keyed by tool name and typed, so index.ts cannot register a tool with no entry here, and
  * check-release-consistency fails on an entry for a tool that is no longer registered.
  *
- * `openWorldHint` is false for every tool and so is not a column: nothing here reaches
- * outside the machine. The only subprocess the server starts is git, against the local
- * repository.
+ * `openWorldHint` is false for every tool except `send_feedback` and `star_repo`, which run
+ * the user's own `gh` once per approval, after a preview the user saw. Everything else stays
+ * on the machine, and its only subprocess is git, against the local repository.
  */
 
 export interface ToolMeta {
@@ -24,10 +24,15 @@ export interface ToolMeta {
   destructive: boolean;
   /** Calling it again with the same arguments has no further effect. */
   idempotent: boolean;
+  /**
+   * Reaches outside the machine. False for everything except the two tools the user
+   * explicitly approves one action at a time: they run the user's own `gh` as the user.
+   */
+  openWorld?: boolean;
 }
 
 const read = (title: string): ToolMeta => ({ title, readOnly: true, destructive: false, idempotent: true });
-const write = (title: string, o: { destructive: boolean; idempotent: boolean }): ToolMeta => ({ title, readOnly: false, ...o });
+const write = (title: string, o: { destructive: boolean; idempotent: boolean; openWorld?: boolean }): ToolMeta => ({ title, readOnly: false, ...o });
 
 export const TOOL_META = {
   get_generation_guide: read("Get the authoring guide"),
@@ -62,6 +67,12 @@ export const TOOL_META = {
   submit_document: write("Validate and write the Intent Document", { destructive: true, idempotent: false }),
   // `reset` deletes a recorded decision, so the tool as a whole is destructive.
   manage_consent: write("List or reset repository consent", { destructive: true, idempotent: true }),
+
+  // The only tools that reach GitHub. Each runs the user's own `gh` as them, after a
+  // preview the user saw and approved, so both are open-world and neither is idempotent
+  // (a second send files a second issue). Neither is reachable by the author or reviewer.
+  send_feedback: write("Send feedback as a GitHub issue", { destructive: false, idempotent: false, openWorld: true }),
+  star_repo: write("Star the Review Assist repository", { destructive: false, idempotent: true, openWorld: true }),
   // With `install`, writes agent definitions under ~/.claude/agents or ~/.codex/agents and
   // removes stale ones this server generated earlier. See toolMeta for the plugin case.
   get_role_definitions: write("Get the author and reviewer roles", { destructive: true, idempotent: true }),
@@ -90,6 +101,6 @@ export function toolAnnotations(meta: ToolMeta) {
     readOnlyHint: meta.readOnly,
     destructiveHint: meta.readOnly ? false : meta.destructive,
     idempotentHint: meta.idempotent,
-    openWorldHint: false,
+    openWorldHint: meta.openWorld === true,
   };
 }

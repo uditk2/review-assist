@@ -27,11 +27,23 @@ describe("tool annotations", () => {
     }
   });
 
-  it("never marks a read-only tool destructive, and never reaches outside the machine", () => {
+  // The two tools that run the user's own `gh` after a preview the user approved. Adding to
+  // this list is a privacy decision: the plugin README promises nothing else leaves the machine.
+  const OPEN_WORLD: ToolName[] = ["send_feedback", "star_repo"];
+
+  it("never marks a read-only tool destructive, and reaches outside the machine only through the approved tools", () => {
     for (const n of names) {
       const a = toolAnnotations(toolMeta(n));
       if (a.readOnlyHint) expect(a.destructiveHint, n).toBe(false);
-      expect(a.openWorldHint, n).toBe(false);
+      expect(a.openWorldHint, n).toBe(OPEN_WORLD.includes(n));
+      if (a.openWorldHint) expect(a.readOnlyHint, n).toBe(false);
+    }
+  });
+
+  it("keeps the GitHub tools away from the author and reviewer roles", () => {
+    for (const t of OPEN_WORLD) {
+      expect(ROLE_TOOLS.author, t).not.toContain(t);
+      expect(ROLE_TOOLS.reviewer, t).not.toContain(t);
     }
   });
 
