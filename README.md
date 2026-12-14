@@ -6,6 +6,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/uditk2/review-assist"><img src="https://img.shields.io/github/stars/uditk2/review-assist?style=flat&logo=github&label=stars" alt="GitHub stars"></a>
+  <a href="https://www.npmjs.com/package/review-assist-mcp"><img src="https://img.shields.io/npm/dm/review-assist-mcp?style=flat&logo=npm&label=npm%20downloads%2Fmonth" alt="npm downloads per month"></a>
+  <a href="https://www.npmjs.com/package/review-assist-mcp"><img src="https://img.shields.io/npm/v/review-assist-mcp?style=flat&logo=npm&label=release" alt="Latest npm release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/uditk2/review-assist?style=flat" alt="Apache-2.0 license"></a>
+</p>
+
+<p align="center">
   <a href="#install">Install</a> ·
   <a href="#update">Update</a> ·
   <a href="#uninstall">Uninstall</a> ·
