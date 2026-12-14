@@ -759,7 +759,10 @@ function renderLanding(){
               sampleReviewLink("hero","btn-primary hero-cta","Try a sample review →"),
               jumpLink("get-started","btn-ghost hero-secondary","Install free")),
             el("p",{class:"mt-3 text-sm text-ink-500"},
-              "Free · Open source · No credit card")),
+              "Free · Open source · No credit card"),
+            // Up front, where a visitor decides whether anyone else uses it. The numbers are
+            // GitHub's and npm's own, labelled as what they are (see repoStats).
+            el("div",{class:"mt-4 flex flex-wrap items-center gap-2"}, repoBadge(), npmBadge())),
           el("div",{class:"lg:sticky lg:top-24", id:"demo"},
             el("h2",{class:"eyebrow mb-2"}, "Intent Document · a real guided review"),
             el("div",{class:"promise-panel"}, renderDemo()),
